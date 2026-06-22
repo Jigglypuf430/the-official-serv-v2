@@ -10,6 +10,140 @@ export function mapTiltToTarget(gamma, beta, sensitivity = 1.6) {
   return { x, y };
 }
 
+
+const sampleCotSectorData = [
+  { week: "2026-01-06", cotChange: -0.18, sectorChange: -0.010 },
+  { week: "2026-01-13", cotChange: -0.12, sectorChange: -0.006 },
+  { week: "2026-01-20", cotChange: 0.08, sectorChange: 0.004 },
+  { week: "2026-01-27", cotChange: 0.22, sectorChange: 0.012 },
+  { week: "2026-02-03", cotChange: 0.31, sectorChange: 0.017 },
+  { week: "2026-02-10", cotChange: 0.16, sectorChange: 0.009 },
+  { week: "2026-02-17", cotChange: -0.05, sectorChange: -0.002 },
+  { week: "2026-02-24", cotChange: -0.24, sectorChange: -0.015 },
+  { week: "2026-03-03", cotChange: -0.34, sectorChange: -0.019 },
+  { week: "2026-03-10", cotChange: -0.21, sectorChange: -0.011 },
+  { week: "2026-03-17", cotChange: 0.03, sectorChange: 0.003 },
+  { week: "2026-03-24", cotChange: 0.18, sectorChange: 0.010 },
+  { week: "2026-03-31", cotChange: 0.29, sectorChange: 0.015 },
+  { week: "2026-04-07", cotChange: 0.11, sectorChange: 0.006 },
+  { week: "2026-04-14", cotChange: -0.09, sectorChange: -0.005 },
+  { week: "2026-04-21", cotChange: -0.27, sectorChange: -0.014 },
+];
+
+const average = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+
+const standardDeviation = (values) => {
+  const mean = average(values);
+  return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / Math.max(values.length - 1, 1));
+};
+
+const correlation = (left, right) => {
+  const leftMean = average(left);
+  const rightMean = average(right);
+  const numerator = left.reduce((sum, value, index) => sum + (value - leftMean) * (right[index] - rightMean), 0);
+  const denominator = Math.sqrt(
+    left.reduce((sum, value) => sum + (value - leftMean) ** 2, 0) *
+    right.reduce((sum, value) => sum + (value - rightMean) ** 2, 0)
+  );
+  return denominator === 0 ? 0 : numerator / denominator;
+};
+
+const laggedCorrelation = (data, lag) => {
+  const pairs = data
+    .map((row, index) => ({ cot: row.cotChange, sector: data[index + lag]?.sectorChange }))
+    .filter((row) => Number.isFinite(row.sector));
+  return { lag, observations: pairs.length, value: correlation(pairs.map((row) => row.cot), pairs.map((row) => row.sector)) };
+};
+
+export const cotSectorAnalysis = (data = sampleCotSectorData) => {
+  const sameWeek = laggedCorrelation(data, 0);
+  const lagTests = [-3, -2, -1, 0, 1, 2, 3].map((lag) => laggedCorrelation(data, lag));
+  const strongest = lagTests.reduce((best, current) => Math.abs(current.value) > Math.abs(best.value) ? current : best, lagTests[0]);
+  const cotValues = data.map((row) => row.cotChange);
+  const sectorValues = data.map((row) => row.sectorChange);
+  const extremeThreshold = standardDeviation(cotValues);
+  const reversionRows = data.slice(0, -1).filter((row) => Math.abs(row.cotChange) >= extremeThreshold);
+  const revertingRows = reversionRows.filter((row) => Math.sign(row.cotChange) !== Math.sign(data[data.indexOf(row) + 1].cotChange));
+
+  return {
+    sameWeek,
+    lagTests,
+    strongest,
+    cotDistribution: { mean: average(cotValues), sigma: standardDeviation(cotValues), skewHint: average(cotValues.map((value) => ((value - average(cotValues)) / standardDeviation(cotValues)) ** 3)) },
+    sectorDistribution: { mean: average(sectorValues), sigma: standardDeviation(sectorValues) },
+    reversionRate: reversionRows.length ? revertingRows.length / reversionRows.length : 0,
+  };
+};
+
+function formatPercent(value, digits = 1) {
+  return `${(value * 100).toFixed(digits)}%`;
+}
+
+function CotAnalysisPanel() {
+  const analysis = cotSectorAnalysis();
+  const reactiveLabel = analysis.strongest.lag > 0
+    ? "COT leads sector price in this sample"
+    : analysis.strongest.lag < 0
+      ? "sector price leads COT in this sample"
+      : "same-week co-movement is strongest";
+
+  return (
+    <section className="mt-8 rounded-2xl bg-slate-950/70 p-5 text-slate-100 ring-1 ring-white/10">
+      <div className="mb-5">
+        <p className="text-xs uppercase tracking-[0.25em] text-cyan-300">COT / sector study</p>
+        <h2 className="mt-2 text-2xl font-semibold">Correlation, lead-lag, reversion & distribution checks</h2>
+        <p className="mt-2 max-w-3xl text-sm text-slate-300">
+          Run weekly changes in Commitment of Traders positioning against underlying sector returns. Positive lags compare this week&apos;s COT change to future sector moves; negative lags test whether price moved first.
+        </p>
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-4">
+        <div className="rounded-xl bg-white/10 p-4">
+          <p className="text-sm text-slate-300">Same-week correlation</p>
+          <p className="mt-2 text-3xl font-bold">{analysis.sameWeek.value.toFixed(2)}</p>
+        </div>
+        <div className="rounded-xl bg-white/10 p-4">
+          <p className="text-sm text-slate-300">Reactive read</p>
+          <p className="mt-2 text-lg font-semibold">{reactiveLabel}</p>
+        </div>
+        <div className="rounded-xl bg-white/10 p-4">
+          <p className="text-sm text-slate-300">Extreme COT reversion</p>
+          <p className="mt-2 text-3xl font-bold">{formatPercent(analysis.reversionRate)}</p>
+        </div>
+        <div className="rounded-xl bg-white/10 p-4">
+          <p className="text-sm text-slate-300">COT distribution σ</p>
+          <p className="mt-2 text-3xl font-bold">{analysis.cotDistribution.sigma.toFixed(2)}</p>
+        </div>
+      </div>
+
+      <div className="mt-5 grid gap-4 lg:grid-cols-2">
+        <div className="rounded-xl bg-white/10 p-4">
+          <h3 className="font-semibold">Lead-lag correlations</h3>
+          <div className="mt-3 space-y-2">
+            {analysis.lagTests.map((row) => (
+              <div key={row.lag} className="grid grid-cols-[4rem_1fr_4rem] items-center gap-3 text-sm">
+                <span>{row.lag > 0 ? `+${row.lag}` : row.lag} wk</span>
+                <div className="h-2 rounded-full bg-slate-800">
+                  <div className="h-2 rounded-full bg-cyan-300" style={{ width: `${Math.abs(row.value) * 100}%` }} />
+                </div>
+                <span className="text-right">{row.value.toFixed(2)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="rounded-xl bg-white/10 p-4 text-sm text-slate-300">
+          <h3 className="text-base font-semibold text-slate-100">Distribution notes</h3>
+          <ul className="mt-3 list-disc space-y-2 pl-5">
+            <li>COT mean change: {analysis.cotDistribution.mean.toFixed(2)}; sector mean change: {formatPercent(analysis.sectorDistribution.mean, 2)}.</li>
+            <li>Skew hint: {analysis.cotDistribution.skewHint.toFixed(2)}. Values far from zero suggest non-normal tails worth testing with Jarque-Bera or Shapiro-Wilk.</li>
+            <li>Use these diagnostics on real CFTC + sector ETF data before treating the result as tradable.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function DigitalLicence() {
   const containerRef = useRef(null);
   const canvasRef = useRef(null);
@@ -327,8 +461,9 @@ export default function PreviewApp() {
         </header>
         <section className="p-5 rounded-2xl bg-white/5 shadow-xl">
           <h2 className="text-lg font-medium mb-3">Rendered Component</h2>
-          <div className="flex items-center justify-center p-6">
+          <div className="flex flex-col items-center justify-center p-6">
             <DigitalLicence />
+            <CotAnalysisPanel />
           </div>
         </section>
       </div>
